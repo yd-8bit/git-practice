@@ -240,3 +240,63 @@ git pull
 - Fork 别人的项目 + 给开源提 PR
 - tag 标签、stash 暂存
 - 交互式 rebase、reflog 恢复
+
+## 11. 实战复盘：HTTPS 推送失败 → 改走 SSH
+
+推送笔记时遇到一次完整的网络排障，记录过程。
+
+**现象**
+
+- 先看到警告：`LF will be replaced by CRLF the next time Git touches it` —— 只是换行符提示，不是报错。
+- 随后：`fatal: unable to access 'http://github.com/yd-8bit/git-practice.git/': Recv failure: Connection was reset`（连接被重置）。
+
+**排查过程**
+
+1. 测端口连通性：`Test-NetConnection github.com -Port 443` → **不通**；`ssh.github.com:443`、`api.github.com:443`、`github.com:22` → 通。
+2. 查本机代理：系统未开代理，也没有代理进程。
+3. 查 DNS：`github.com` 解析到 `57.155.223.240`（异常，正常应为 `140.82.x.x` / `20.205.x.x`）。
+4. 用真实 GitHub IP 测 HTTPS：TCP 能连，但 TLS 握手被断（`curl` 返回 `000`）→ 说明 HTTPS 这条入口在当前网络下被干扰。
+
+**为什么改 SSH**：Git 到 GitHub 有两条路 —— HTTPS（443 端口）和 SSH（22 端口，或备用 `ssh.github.com:443`）。HTTPS 被断，就换通的入口。
+
+**SSH 配置步骤**
+
+1. 生成密钥：`ssh-keygen -t ed25519`（默认路径、不设密码，回车三次）。生成 `~/.ssh/id_ed25519`（私钥，保密）和 `id_ed25519.pub`（公钥，可公开）。
+2. 读公钥：`Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub`，整行复制。
+3. 把公钥贴到 GitHub：Settings → SSH and GPG keys → New SSH key。当时网页打不开，改用手机浏览器打开 `https://github.com/settings/ssh/new` 添加。
+4. 验证：`ssh -T git@github.com` → 返回 `Hi 用户名!` 即认证成功（首次问 `Are you sure...` 输 `yes`）。
+5. 22 端口后来也超时（`Connection to 20.6.7.17 port 22: Connection timed out`），于是改为走备用入口：在 `~/.ssh/config` 写入
+
+   ```text
+   Host github.com
+       HostName ssh.github.com
+       Port 443
+       User git
+   ```
+
+6. 把远程地址改成 SSH：`git remote set-url origin git@github.com:yd-8bit/git-practice.git`
+7. `git push` 成功。
+
+**顺带搞懂的概念**
+
+- **HTTP / HTTPS / SSH**：HTTP 明文（80）；HTTPS 是 HTTP 加 TLS 加密（443），认证用账号/令牌；SSH 是加密的远程登录/传输协议（22），认证用密钥。Git 两种地址对应两种协议。
+- **密钥对**：公钥给 GitHub 当“锁”，私钥留在本机开门；私钥别外传，公钥可公开。
+- **私钥密码**：给私钥文件再加一层锁，防文件被拿走；个人电脑自用通常不设。
+- **DNS 污染**：域名被解析到错误 IP，导致连不上或连错。
+- **为什么国际出口常出事**：距离远丢包、出口带宽共享拥塞、跨境路由不稳定、对特定流量的干扰、DNS 污染。
+- **SSH 更稳定吗**：不是协议本身更稳，而是**换到了没被断的路径**（`ssh.github.com:443`）；走 22 一样可能超时。
+
+**经验**
+
+- 遇到 `Connection was reset` 先测端口和 DNS，判断是“路不通”还是“Git 配错”，别死磕同一条路。
+- 网页打不开时，添加公钥这种一次性操作可以借手机/其他网络完成。
+- 以后 clone 仓库选 SSH 地址，才能复用这套密钥和 `~/.ssh/config`。
+
+**【我的提问】**
+
+- 为什么之前 push 成功、这次失败？→ 不是配置问题，是网络波动/入口被断。
+- 到 GitHub 要经历什么？→ 电脑 → 路由器 → 运营商 → 国际出口/防火墙 → GitHub 服务器，中间还有 DNS、TCP、TLS。
+- 为什么国际出口经常出事？→ 丢包、拥塞、路由、干扰、DNS 污染叠加。
+- HTTP、HTTPS、SSH 有什么区别？→ 见上。
+- 密钥保存位置要记吗、存的是什么？不设密码行吗、什么人需要设？→ 默认路径即可，存公钥+私钥；个人电脑可不设。
+- SSH 是不是稳定得多？→ 是换路径带来的稳定，不是协议本身。
